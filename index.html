@@ -1,10 +1,118 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ja">
 <head>
-    <meta charset="UTF-8">
-    <title>My Website</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clock</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+    background: #fff;
+  }
+  .clock {
+    width: min(76vw, 76vh, 320px);
+    aspect-ratio: 1;
+    position: relative;
+    color: #222;
+  }
+  .tick, .hand {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 100%;
+    height: 0;
+    transform-origin: left center;
+    pointer-events: none;
+  }
+  .tick::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0.65%;
+    height: 5%;
+  }
+  .tick {
+    width: 0;
+    height: 45%;
+    top: 5%;
+    transform-origin: center bottom;
+  }
+  .tick::after {
+    left: -1px;
+    width: 2px;
+    height: 12%;
+    background: currentColor;
+  }
+  .hand {
+    left: 50%;
+    top: auto;
+    bottom: 50%;
+    width: 0;
+    height: var(--length);
+    transform-origin: center bottom;
+    background: currentColor;
+  }
+  .hand::before {
+    content: "";
+    position: absolute;
+    width: var(--thickness);
+    height: 100%;
+    left: calc(var(--thickness) / -2);
+    background: currentColor;
+  }
+  .hour { --length: 25%; --thickness: 5px; }
+  .minute { --length: 37%; --thickness: 3px; }
+  .second { --length: 41%; --thickness: 1px; color: #666; }
+  .hub {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+    background: #222;
+  }
+</style>
 </head>
 <body>
-    <h1>Hello!</h1>
+  <div class="clock" id="clock" role="img" aria-label="現在時刻">
+    <div class="hand hour" id="hour"></div>
+    <div class="hand minute" id="minute"></div>
+    <div class="hand second" id="second"></div>
+    <div class="hub"></div>
+  </div>
+<script>
+  const clock = document.getElementById('clock');
+  for (let i = 0; i < 12; i++) {
+    const tick = document.createElement('div');
+    tick.className = 'tick';
+    tick.style.transform = 'rotate(' + i * 30 + 'deg)';
+    clock.prepend(tick);
+  }
+  const hour = document.getElementById('hour');
+  const minute = document.getElementById('minute');
+  const second = document.getElementById('second');
+  let previousSecond = -1;
+  function draw() {
+    const now = new Date();
+    const s = now.getSeconds() + now.getMilliseconds() / 1000;
+    const m = now.getMinutes() + s / 60;
+    const h = now.getHours() % 12 + m / 60;
+    hour.style.transform = 'rotate(' + h * 30 + 'deg)';
+    minute.style.transform = 'rotate(' + m * 6 + 'deg)';
+    second.style.transform = 'rotate(' + s * 6 + 'deg)';
+    if (now.getSeconds() !== previousSecond) {
+      clock.setAttribute('aria-label', now.toLocaleTimeString('ja-JP'));
+      previousSecond = now.getSeconds();
+    }
+    requestAnimationFrame(draw);
+  }
+  draw();
+</script>
 </body>
 </html>
