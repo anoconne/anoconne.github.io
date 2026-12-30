@@ -1,0 +1,444 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>ことばの標本箱</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #f7f8fa;
+  color: #20242b;
+  font: 16px/1.8 -apple-system, BlinkMacSystemFont,
+        "Hiragino Sans", "Meiryo", sans-serif;
+}
+main { max-width: 680px; margin: auto; padding: 32px 18px; }
+header {
+  display: flex; align-items: center;
+  justify-content: space-between;
+  gap: 12px; margin-bottom: 28px;
+}
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 30px; line-height: 1.4; margin: 14px 0; }
+small, .muted { color: #737982; font-size: 13px; }
+.card {
+  background: white; border: 1px solid #e0e3e8;
+  border-radius: 14px; padding: 24px; margin: 16px 0;
+}
+input, textarea, select, button {
+  font: inherit; border: 1px solid #d1d5db;
+  border-radius: 7px; padding: 10px 14px;
+}
+input, textarea, select { width: 100%; background: white; }
+textarea { resize: vertical; min-height: 120px; }
+button { background: white; cursor: pointer; color: inherit; }
+button:hover { background: #edf0f4; }
+button.primary { background: #253b50; color: white; border-color: #253b50; }
+button:disabled { opacity: .45; cursor: default; }
+button:focus-visible, input:focus-visible, textarea:focus-visible {
+  outline: 2px solid #7493ad; outline-offset: 2px;
+}
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+.stack { display: grid; gap: 12px; }
+.entry { border-top: 1px solid #e6e8eb; padding: 18px 0; }
+.entry p { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#results { display: grid; gap: 5px; max-height: 260px; overflow: auto; }
+#results button { text-align: left; }
+#status { overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>ことばの標本箱</h1>
+    <button id="lock" hidden>ロック</button>
+  </header>
+
+  <section class="card stack" id="login">
+    <h2>標本箱を開く</h2>
+    <input type="password" id="password"
+           placeholder="パスワード" autocomplete="off">
+    <button class="primary" id="open">暗号化データを開く</button>
+    <button id="create">新しい標本箱を作る</button>
+    <label class="muted">
+      手元の暗号化ファイルを開く場合
+      <input type="file" id="encryptedFile" accept=".enc,.json">
+    </label>
+    <small>新規作成時は12文字以上のパスワードを使用してください。</small>
+  </section>
+
+  <section id="app" hidden>
+    <div class="row">
+      <button class="primary" id="random">ランダム表示</button>
+      <button id="addWord">＋ 単語を追加</button>
+      <button id="save">暗号化して保存</button>
+    </div>
+
+    <div class="card stack">
+      <input id="search" type="search" placeholder="単語やメモを検索">
+      <small id="count"></small>
+      <div id="results"></div>
+    </div>
+
+    <section class="card" id="detail" hidden>
+      <div class="muted" id="position"></div>
+      <h2 id="word"></h2>
+      <div id="entries"></div>
+      <form class="stack" id="entryForm">
+        <input type="date" id="date" required>
+        <textarea id="note" placeholder="新しい発見、感想、用例など"></textarea>
+        <button class="primary">追記する</button>
+      </form>
+    </section>
+
+    <section class="card stack" id="newWord" hidden>
+      <h2>単語を追加</h2>
+      <form class="stack" id="wordForm">
+        <input id="wordName" placeholder="単語名" required>
+        <input id="wordDate" type="date" required>
+        <textarea id="wordNote" placeholder="メモ・感想"></textarea>
+        <div class="row">
+          <button class="primary">追加する</button>
+          <button type="button" id="cancel">キャンセル</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card stack">
+      <label>JSONデータの読み込み
+        <input type="file" id="jsonFile" accept=".json">
+      </label>
+      <small>既存の単語と統合します。本文は書き換えません。</small>
+    </section>
+  </section>
+
+  <p id="status" class="muted" role="status"></p>
+</main>
+
+<script>
+'use strict';
+
+const $ = id => document.getElementById(id);
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const iterations = 600000;
+let words = [];
+let password = '';
+let selected = -1;
+let dirty = false;
+
+function status(message) {
+  $('status').textContent = message;
+}
+
+function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+
+function base64(bytes) {
+  return btoa(Array.from(new Uint8Array(bytes), b =>
+    String.fromCharCode(b)).join(''));
+}
+
+function unbase64(str) {
+  return Uint8Array.from(atob(str), c => c.charCodeAt(0));
+}
+
+async function deriveKey(pass, salt) {
+  const material = await crypto.subtle.importKey(
+    'raw', encoder.encode(pass), 'PBKDF2', false, ['deriveKey']
+  );
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function encrypt(data, pass) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveKey(pass, salt);
+  const cipher = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv }, key,
+    encoder.encode(JSON.stringify(data))
+  );
+  return JSON.stringify({
+    format: 'word-notes-v1',
+    salt: base64(salt),
+    iv: base64(iv),
+    data: base64(cipher)
+  });
+}
+
+async function decrypt(content, pass) {
+  const item = JSON.parse(content);
+  if (item.format !== 'word-notes-v1') {
+    throw new Error('不明なファイル形式');
+  }
+  const salt = unbase64(item.salt);
+  const iv = unbase64(item.iv);
+  if (salt.length !== 16 || iv.length !== 12) {
+    throw new Error('不正な暗号化データ');
+  }
+  const key = await deriveKey(pass, salt);
+  const plain = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv }, key, unbase64(item.data)
+  );
+  return validate(JSON.parse(decoder.decode(plain)));
+}
+
+function validate(data) {
+  if (!Array.isArray(data)) throw new Error('配列形式ではありません');
+  for (const item of data) {
+    if (typeof item.word !== 'string' || !item.word.trim()
+        || !Array.isArray(item.entries)) {
+      throw new Error('単語データの形式が不正です');
+    }
+    for (const entry of item.entries) {
+      if (typeof entry.date !== 'string'
+          || typeof entry.text !== 'string') {
+        throw new Error('メモの形式が不正です');
+      }
+    }
+  }
+  return data;
+}
+
+function showApp(data, pass) {
+  words = data;
+  password = pass;
+  dirty = false;
+  selected = -1;
+  $('login').hidden = true;
+  $('app').hidden = false;
+  $('lock').hidden = false;
+  $('password').value = '';
+  $('search').value = '';
+  $('date').value = today();
+  $('wordDate').value = today();
+  renderList();
+  randomWord();
+  status('');
+}
+
+function renderList() {
+  const q = $('search').value.trim().toLowerCase();
+  const results = $('results');
+  results.replaceChildren();
+  let count = 0;
+  words.forEach((item, i) => {
+    const match = item.word.toLowerCase().includes(q)
+      || item.entries.some(e => e.text.toLowerCase().includes(q));
+    if (!match) return;
+    count++;
+    if (!q) return;
+    const button = document.createElement('button');
+    button.textContent = item.word;
+    button.onclick = () => showWord(i);
+    results.appendChild(button);
+  });
+  $('count').textContent = q
+    ? `${count}件 / 全${words.length}語`
+    : `全${words.length}語`;
+  $('random').disabled = !words.length;
+}
+
+function showWord(i) {
+  if (!words[i]) return;
+  selected = i;
+  $('detail').hidden = false;
+  $('newWord').hidden = true;
+  $('word').textContent = words[i].word;
+  $('position').textContent = `${i+1} / ${words.length}`;
+  $('entries').replaceChildren();
+
+  const entries = [...words[i].entries]
+    .sort((a,b) => a.date.localeCompare(b.date));
+
+  for (const entry of entries) {
+    const block = document.createElement('div');
+    block.className = 'entry';
+    const date = document.createElement('small');
+    date.textContent = entry.date;
+    const text = document.createElement('p');
+    text.textContent = entry.text;
+    block.append(date, text);
+    $('entries').appendChild(block);
+  }
+  $('note').value = '';
+  $('date').value = today();
+}
+
+function randomWord() {
+  if (!words.length) {
+    $('detail').hidden = true;
+    return;
+  }
+  let i = Math.floor(Math.random() * words.length);
+  if (words.length > 1 && i === selected) {
+    i = (i + 1 + Math.floor(Math.random() * (words.length - 1))) % words.length;
+  }
+  showWord(i);
+}
+
+$('open').onclick = async () => {
+  const pass = $('password').value;
+  if (!pass) return status('パスワードを入力してください。');
+  $('open').disabled = true;
+  try {
+    if (!crypto.subtle) throw new Error('HTTPSが必要です');
+    status('復号しています…');
+    const file = $('encryptedFile').files[0];
+    let content;
+    if (file) {
+      content = await file.text();
+    } else {
+      const res = await fetch('./words.enc', { cache: 'no-store' });
+      if (!res.ok) throw new Error('words.enc が見つかりません');
+      content = await res.text();
+    }
+    const data = await decrypt(content, pass);
+    showApp(data, pass);
+  } catch (err) {
+    status('開けませんでした。パスワードとファイルを確認してください。');
+  } finally {
+    $('open').disabled = false;
+  }
+};
+
+$('create').onclick = () => {
+  const pass = $('password').value;
+  if (pass.length < 12) return status('12文字以上のパスワードを入力してください。');
+  showApp([], pass);
+};
+
+$('random').onclick = randomWord;
+$('search').oninput = renderList;
+
+$('addWord').onclick = () => {
+  $('newWord').hidden = false;
+  $('wordName').focus();
+};
+
+$('cancel').onclick = () => $('newWord').hidden = true;
+
+$('wordForm').onsubmit = e => {
+  e.preventDefault();
+  const name = $('wordName').value.trim();
+  if (!name) return;
+  let i = words.findIndex(w => w.word === name);
+  if (i === -1) {
+    i = words.length;
+    words.push({ word: name, entries: [] });
+  }
+  words[i].entries.push({
+    date: $('wordDate').value,
+    text: $('wordNote').value
+  });
+  dirty = true;
+  $('wordName').value = '';
+  $('wordNote').value = '';
+  renderList();
+  showWord(i);
+  status('追加しました。暗号化して保存してください。');
+};
+
+$('entryForm').onsubmit = e => {
+  e.preventDefault();
+  if (selected < 0 || !$('note').value.trim()) return;
+  words[selected].entries.push({
+    date: $('date').value,
+    text: $('note').value
+  });
+  dirty = true;
+  showWord(selected);
+  renderList();
+  status('追記しました。暗号化して保存してください。');
+};
+
+$('jsonFile').onchange = async e => {
+  try {
+    const file = e.target.files[0];
+    if (!file) return;
+    const imported = validate(JSON.parse(await file.text()));
+    for (const item of imported) {
+      let existing = words.find(w => w.word === item.word);
+      if (!existing) {
+        existing = { word: item.word, entries: [] };
+        words.push(existing);
+      }
+      for (const entry of item.entries) {
+        if (!existing.entries.some(
+          x => x.date === entry.date && x.text === entry.text
+        )) existing.entries.push(entry);
+      }
+    }
+    dirty = true;
+    renderList();
+    randomWord();
+    status('読み込みました。暗号化して保存してください。');
+  } catch {
+    status('JSONの形式を確認してください。');
+  } finally {
+    e.target.value = '';
+  }
+};
+
+$('save').onclick = async () => {
+  $('save').disabled = true;
+  try {
+    status('暗号化しています…');
+    const snapshot = JSON.stringify(words);
+    const content = await encrypt(JSON.parse(snapshot), password);
+    const url = URL.createObjectURL(new Blob([content], {
+      type: 'application/octet-stream'
+    }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'words.enc';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    if (JSON.stringify(words) === snapshot) dirty = false;
+    status('words.enc をダウンロードしました。');
+  } catch {
+    status('保存できませんでした。HTTPS環境で開いてください。');
+  } finally {
+    $('save').disabled = false;
+  }
+};
+
+$('lock').onclick = () => {
+  if (dirty && !confirm('未保存の変更があります。ロックしますか？')) return;
+  words = [];
+  password = '';
+  selected = -1;
+  dirty = false;
+  $('entries').replaceChildren();
+  $('results').replaceChildren();
+  for (const id of ['word','position','count']) $(id).textContent = '';
+  for (const id of ['note','wordName','wordNote','search','encryptedFile']) $(id).value = '';
+  $('detail').hidden = true;
+  $('newWord').hidden = true;
+  $('app').hidden = true;
+  $('lock').hidden = true;
+  $('login').hidden = false;
+  status('');
+};
+
+window.addEventListener('beforeunload', e => {
+  if (dirty) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+</script>
+</body>
+</html>
